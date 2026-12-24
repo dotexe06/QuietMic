@@ -13,7 +13,12 @@ Microphone -> DeepFilterNet (AI noise removal) -> voice gate -> voice changer ->
 - **Listen live**, and an 8-second before / after test
 - Starts with Windows, hidden near the clock, and reconnects when the microphone comes back
 
-## Setup
+## Download
+
+Get the ready-to-run zip from the [latest release](https://github.com/dotexe06/QuietMic/releases/latest), extract the whole folder and follow `START HERE.txt`.
+You also need [VB-CABLE](https://vb-audio.com/Cable/). Windows may warn about an unknown publisher, because the app is not signed.
+
+## Build it yourself
 
 1. Install [VB-CABLE](https://vb-audio.com/Cable/) and restart the PC.
 2. Download `deep_filter_ladspa-0.5.6-x86_64-pc-windows-msvc.dll` from the

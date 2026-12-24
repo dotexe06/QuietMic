@@ -15,8 +15,13 @@ Microphone -> DeepFilterNet (AI noise removal) -> voice gate -> voice changer ->
 
 ## Download
 
-Get the ready-to-run zip from the [latest release](https://github.com/dotexe06/QuietMic/releases/latest), extract the whole folder and follow `START HERE.txt`.
-You also need [VB-CABLE](https://vb-audio.com/Cable/). Windows may warn about an unknown publisher, because the app is not signed.
+1. Get `QuietMic-1.0-setup.exe` from the [latest release](https://github.com/dotexe06/QuietMic/releases/latest) and run it.
+   It installs for you only and helps you get [VB-CABLE](https://vb-audio.com/Cable/), which other apps need to hear QuietMic.
+2. Open QuietMic and click **Start**.
+3. In Discord, OBS or your game, choose **CABLE Output (VB-Audio Virtual Cable)** as the microphone.
+
+Needs 64-bit Windows 10 or 11. Windows may warn about an unknown publisher, because the app is not signed.
+To remove QuietMic, use Windows Settings > Apps.
 
 ## Build it yourself
 
@@ -34,6 +39,8 @@ You also need [VB-CABLE](https://vb-audio.com/Cable/). Windows may warn about an
 5. In Discord, OBS or your game, choose **CABLE Output (VB-Audio Virtual Cable)** as the microphone.
 
 If the AI model does not load, install the Microsoft Visual C++ x64 runtime.
+
+To build the installer into the `release` folder, run `powershell -ExecutionPolicy Bypass -File .\installer\build-setup.ps1`.
 
 ## Good to know
 

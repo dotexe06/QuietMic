@@ -15,7 +15,7 @@ Microphone -> DeepFilterNet (AI noise removal) -> voice gate -> voice changer ->
 
 ## Download
 
-1. Get `QuietMic-1.0-setup.exe` from the [latest release](https://github.com/dotexe06/QuietMic/releases/latest) and run it.
+1. Get the `setup.exe` file from the [latest release](https://github.com/dotexe06/QuietMic/releases/latest) and run it.
    It installs for you only and helps you get [VB-CABLE](https://vb-audio.com/Cable/), which other apps need to hear QuietMic.
 2. Open QuietMic and click **Start**.
 3. In Discord, OBS or your game, choose **CABLE Output (VB-Audio Virtual Cable)** as the microphone.

@@ -884,7 +884,8 @@ namespace QuietMic
 
         readonly DeepFilter filter;
         Thread thread;
-        volatile bool stop;
+        class StopFlag { public volatile bool Set; }
+        StopFlag stop = new StopFlag(); // one per run, so a stuck old run can never be revived by the next
 
         readonly object recLock = new object();
         List<float> recRaw, recClean;
@@ -897,10 +898,10 @@ namespace QuietMic
         public void Start(string micId, string outId)
         {
             Stop();
-            stop = false;
+            var flag = stop = new StopFlag();
             Error = null;
             FramesDone = Skips = 0;
-            thread = new Thread(delegate() { Run(micId, outId); });
+            thread = new Thread(delegate() { Run(micId, outId, flag); });
             thread.IsBackground = true;
             thread.SetApartmentState(ApartmentState.MTA);
             thread.Start();
@@ -909,7 +910,7 @@ namespace QuietMic
         public void Stop()
         {
             Listen(null);
-            stop = true;
+            stop.Set = true;
             if (thread != null) thread.Join(2000);
             thread = null;
             InLevel = OutLevel = 0;
@@ -949,7 +950,13 @@ namespace QuietMic
             {
                 if (listener == null) return;
                 try { listener.Write(frame); }
-                catch (Exception ex) { ListenError = Explain(ex); listener = null; }
+                catch (Exception ex)
+                {
+                    var dead = listener;
+                    listener = null;
+                    ListenError = Explain(ex);
+                    ThreadPool.QueueUserWorkItem(delegate { dead.Close(); });
+                }
             }
         }
 
@@ -994,7 +1001,13 @@ namespace QuietMic
             return (float)Math.Sqrt(s / b.Length);
         }
 
-        void Run(string micId, string outId)
+        // A broken sample from a driver would otherwise stay in the filters for good.
+        public static void Clean(float[] b)
+        {
+            for (int i = 0; i < b.Length; i++) if (!(Math.Abs(b[i]) <= 8f)) b[i] = 0f; // also true for NaN
+        }
+
+        void Run(string micId, string outId, StopFlag stop)
         {
             uint task = 0;
             IntPtr mm = AvSetMmThreadCharacteristicsW("Pro Audio", ref task);
@@ -1018,7 +1031,7 @@ namespace QuietMic
                 int silentWaits = 0;
                 mic.Start();
 
-                while (!stop)
+                while (!stop.Set)
                 {
                     if (!evt.WaitOne(200))
                     {
@@ -1049,13 +1062,15 @@ namespace QuietMic
                         micSkips++;
                     }
 
-                    while (pending.Count >= Frame && !stop)
+                    while (pending.Count >= Frame && !stop.Set)
                     {
                         for (int i = 0; i < Frame; i++) input[i] = pending.Dequeue();
+                        Clean(input);
                         watch.Restart();
                         // The model runs even while bypassed so switching back on is seamless.
-                        if (filter != null) filter.Process(input, output, AttenuationDb, ExtraClean);
+                        if (filter != null) lock (filter) filter.Process(input, output, AttenuationDb, ExtraClean);
                         else Array.Copy(input, output, Frame);
+                        Clean(output);
                         ProcessMs = (float)watch.Elapsed.TotalMilliseconds;
                         VoiceLevel = Math.Max(Rms(output), VoiceLevel * 0.85f);
                         gate.Process(output, UseGate, GateDb);
@@ -1576,6 +1591,8 @@ namespace QuietMic
             foreach (var t in new Toggle[] { gate, extra, bypass }) t.CheckedChanged += delegate { Apply(); };
             autoStart.CheckedChanged += delegate { ChangeAutoStart(); };
             mic.SelectedIndexChanged += delegate { DeviceChanged(); };
+            // "none" only when chosen by hand; otherwise a newly installed cable is picked automatically.
+            output.SelectionChangeCommitted += delegate { var o = output.SelectedItem as AudioDevice; if (o != null && o.Id == "") settings.Output = "none"; };
             output.SelectedIndexChanged += delegate { DeviceChanged(); };
             refresh.Click += delegate { FillDevices(); DeviceChanged(); };
             power.Click += delegate { TogglePower(); };
@@ -1592,7 +1609,7 @@ namespace QuietMic
             tray.ContextMenu = new ContextMenu(new MenuItem[] { open, trayPower, new MenuItem("-"), new MenuItem("Quit", delegate { Close(); }) });
             tray.DoubleClick += delegate { ShowWindow(); };
             Resize += delegate { if (WindowState == FormWindowState.Minimized) { tray.Visible = true; Hide(); } };
-            FormClosing += delegate { Remember(); tray.Visible = false; player.Stop(); if (engine != null) engine.Stop(); };
+            FormClosing += delegate { Program.ExitWithin(3000); Remember(); tray.Visible = false; player.Stop(); if (engine != null) engine.Stop(); };
 
             ShowState();
             Say("Click Start to clean up your microphone.");
@@ -1673,7 +1690,7 @@ namespace QuietMic
                     int i = output.Items.Add(d);
                     if (d.IsCable) cable = i;
                 }
-                Select(output, wantOut);
+                Select(output, wantOut == "none" ? "" : wantOut);
                 if (output.SelectedIndex < 0 || (wantOut == "" && cable > 0)) output.SelectedIndex = Math.Max(0, cable);
             }
             catch (Exception ex) { Say("Could not list audio devices: " + ex.Message); }
@@ -1702,7 +1719,7 @@ namespace QuietMic
             var m = mic.SelectedItem as AudioDevice;
             var o = output.SelectedItem as AudioDevice;
             if (m != null) settings.Mic = m.Id;
-            if (o != null) settings.Output = o.Id;
+            if (o != null && o.Id != "") settings.Output = o.Id;
             Remember();
             if (engine != null && engine.Running) { StopRecording(); TurnOn(); }
         }
@@ -2028,6 +2045,14 @@ namespace QuietMic
 
         // The model polls with short sleeps, so it needs 1 ms timers, including while the
         // window is hidden (Windows 11 otherwise ignores the request and may use slow cores).
+        // A stuck audio driver or the AI model's own thread must not keep a closed app running.
+        public static void ExitWithin(int ms)
+        {
+            var t = new Thread(delegate() { Thread.Sleep(ms); Process.GetCurrentProcess().Kill(); });
+            t.IsBackground = true;
+            t.Start();
+        }
+
         static void UseRealtimeTiming()
         {
             var me = Process.GetCurrentProcess();
@@ -2160,11 +2185,12 @@ namespace QuietMic
                         if (p > 0) slowest = Math.Max(slowest, all.Elapsed.TotalMilliseconds - t);
                         Array.Copy(i, 0, y, p, Engine.Frame);
                     }
+                    double average = all.Elapsed.TotalMilliseconds / (y.Length / Engine.Frame);
                     double jumpIn = 0, jumpOut = 0, peak = 0;
                     for (int k = 1; k < y.Length; k++) { jumpIn = Math.Max(jumpIn, Math.Abs(x[k] - x[k - 1])); jumpOut = Math.Max(jumpOut, Math.Abs(y[k] - y[k - 1])); peak = Math.Max(peak, Math.Abs(y[k])); }
                     double before = MedianPitch(x), after = MedianPitch(y);
                     log.AppendLine(string.Format("pitch {0:0.0} -> {1:0.0} Hz ({2:+0.0;-0.0;0.0} semitones), level {3:+0.0;-0.0;0.0} dB, peak {4:0.00}, biggest step {5:0.000} -> {6:0.000}, ms per frame {7:0.00}, slowest {8:0.00}",
-                        before, after, 12 * Math.Log(after / before, 2), 20 * Math.Log10(Engine.Rms(y) / Engine.Rms(x)), peak, jumpIn, jumpOut, all.Elapsed.TotalMilliseconds / (y.Length / Engine.Frame), slowest));
+                        before, after, 12 * Math.Log(after / before, 2), 20 * Math.Log10(Engine.Rms(y) / Engine.Rms(x)), peak, jumpIn, jumpOut, average, slowest));
                     File.WriteAllBytes(a[2], Wav.Encode(y));
                 }
                 else if (a[0] == "--listen-test" && a.Length == 2)

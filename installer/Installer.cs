@@ -18,7 +18,7 @@ namespace QuietMic
 {
     static class Setup
     {
-        public const string Version = "1.0.1";
+        public const string Version = "1.1";
         const string Page = "https://github.com/dotexe06/QuietMic";
         const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";

@@ -866,7 +866,7 @@ namespace QuietMic
         static extern bool AvRevertMmThreadCharacteristics(IntPtr handle);
 
         // Set by the UI, read by the audio thread.
-        public volatile bool Bypass;
+        public volatile bool Bypass, Mute;
         public volatile bool TestTone, TestMute; // test commands only
         public volatile int TestStallMs;
         public volatile bool ExtraClean;
@@ -1029,6 +1029,7 @@ namespace QuietMic
                 float[] temp = new float[Rate];
                 var watch = new Stopwatch();
                 int silentWaits = 0;
+                float volume = Mute ? 0f : 1f;
                 mic.Start();
 
                 while (!stop.Set)
@@ -1079,6 +1080,10 @@ namespace QuietMic
                         Tap(input, output);
                         if (Bypass) Array.Copy(input, output, Frame);
                         if (TestTone) for (int i = 0; i < Frame; i++) output[i] = 0.05f * (float)Math.Sin(i * 2 * Math.PI * 1000 / Rate);
+                        float target = Mute ? 0f : 1f;
+                        if (volume != target || target == 0f)
+                            for (int i = 0; i < Frame; i++) output[i] *= volume + (target - volume) * (i + 1) / Frame; // fades, so there is no click
+                        volume = target;
                         InLevel = Math.Max(Rms(input), InLevel * 0.85f);
                         if (filter == null) ToneLevel = OneKilohertz(input);
                         OutLevel = Math.Max(Rms(output), OutLevel * 0.85f);
@@ -1170,9 +1175,9 @@ namespace QuietMic
 
     class Settings
     {
-        public string Mic = "", Output = "", Voice = "Off";
-        public int Strength = 100, Bass, Clarity, Treble, Distance, Pitch, Size;
-        public bool Gate = true, Extra = false, On = false;
+        public string Mic = "", Output = "", Voice = "Off", LastVoice = "Deeper";
+        public int Strength = 100, Bass, Clarity, Treble, Distance, Pitch, Size, LastPitch = -4, LastSize = 2;
+        public bool Gate = true, Extra = false, On = false, Shortcuts = true;
 
         static string FilePath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.ini"); } }
 
@@ -1197,6 +1202,10 @@ namespace QuietMic
                     else if (k == "voice") s.Voice = v;
                     else if (k == "pitch") s.Pitch = ToneValue(v);
                     else if (k == "size") s.Size = ToneValue(v);
+                    else if (k == "lastvoice") s.LastVoice = v;
+                    else if (k == "lastpitch") s.LastPitch = ToneValue(v);
+                    else if (k == "lastsize") s.LastSize = ToneValue(v);
+                    else if (k == "shortcuts") s.Shortcuts = v == "1";
                     else if (k == "gate") s.Gate = v == "1";
                     else if (k == "extra") s.Extra = v == "1";
                     else if (k == "on") s.On = v == "1";
@@ -1216,6 +1225,7 @@ namespace QuietMic
                     "mic=" + Mic, "output=" + Output, "strength=" + Strength,
                     "distance=" + Distance, "bass=" + Bass, "clarity=" + Clarity, "treble=" + Treble,
                     "voice=" + Voice, "pitch=" + Pitch, "size=" + Size,
+                    "lastvoice=" + LastVoice, "lastpitch=" + LastPitch, "lastsize=" + LastSize, "shortcuts=" + (Shortcuts ? 1 : 0),
                     "gate=" + (Gate ? 1 : 0), "extra=" + (Extra ? 1 : 0), "on=" + (On ? 1 : 0) });
             }
             catch (IOException) { }
@@ -1250,7 +1260,8 @@ namespace QuietMic
         }
 
         // A microphone on a round badge: green while running, grey while off.
-        public static Bitmap Logo(int size, bool on)
+        public static Bitmap Logo(int size, bool on) { return Logo(size, on ? GreenButton : Color.FromArgb(96, 102, 114)); }
+        public static Bitmap Logo(int size, Color badge)
         {
             var bmp = new Bitmap(size, size);
             using (var g = Graphics.FromImage(bmp))
@@ -1258,7 +1269,7 @@ namespace QuietMic
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 float u = size / 32f;
-                Round(g, on ? GreenButton : Color.FromArgb(96, 102, 114), new RectangleF(0, 0, size - 0.5f, size - 0.5f), size);
+                Round(g, badge, new RectangleF(0, 0, size - 0.5f, size - 0.5f), size);
                 Round(g, Color.White, new RectangleF(12.5f * u, 6 * u, 7 * u, 13 * u), 3.5f * u);
                 g.DrawArc(pen, 9 * u, 9 * u, 14 * u, 13 * u, 0, 180);
                 g.DrawLine(pen, 16 * u, 22 * u, 16 * u, 26 * u);
@@ -1266,7 +1277,8 @@ namespace QuietMic
             return bmp;
         }
 
-        public static Icon MakeIcon(bool on) { using (var b = Logo(32, on)) return Icon.FromHandle(b.GetHicon()); }
+        public static Icon MakeIcon(bool on) { return MakeIcon(on ? GreenButton : Color.FromArgb(96, 102, 114)); }
+        public static Icon MakeIcon(Color badge) { using (var b = Logo(32, badge)) return Icon.FromHandle(b.GetHicon()); }
     }
 
     class Card : Panel
@@ -1468,21 +1480,22 @@ namespace QuietMic
         readonly Settings settings = Settings.Load();
         readonly Picker mic = new Picker(), output = new Picker(), voice = new Picker();
         readonly SoftButton power = new SoftButton(), refresh = new SoftButton(), record = new SoftButton(), listen = new SoftButton(),
-            playRaw = new SoftButton(), playClean = new SoftButton(), learn = new SoftButton(), resetTone = new SoftButton();
+            playRaw = new SoftButton(), playClean = new SoftButton(), learn = new SoftButton(), resetTone = new SoftButton(), mute = new SoftButton();
         readonly Slider strength = new Slider("Noise removal strength", 0, 100), distance = new Slider("Ignore distant voices", 0, 100),
             bass = new Slider("Bass", -12, 12), clarity = new Slider("Clarity", -12, 12), treble = new Slider("Treble", -12, 12),
             pitch = new Slider("Pitch", -12, 12), size = new Slider("Voice size", -6, 6);
         readonly Label strengthText = new Label(), distanceText = new Label(), bassText = new Label(), clarityText = new Label(),
             trebleText = new Label(), pitchText = new Label(), sizeText = new Label(), status = new Label(), state = new Label();
-        readonly Toggle gate = new Toggle(), extra = new Toggle(), bypass = new Toggle(), autoStart = new Toggle();
+        readonly Toggle gate = new Toggle(), extra = new Toggle(), bypass = new Toggle(), autoStart = new Toggle(), shortcuts = new Toggle();
         readonly Meter inMeter = new Meter(), outMeter = new Meter(), voiceMeter = new Meter();
         readonly PictureBox logo = new PictureBox();
         readonly ToolTip tips = new ToolTip();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly NotifyIcon tray = new NotifyIcon();
-        readonly MenuItem trayPower = new MenuItem("Stop");
-        readonly Icon onIcon = Theme.MakeIcon(true), offIcon = Theme.MakeIcon(false);
-        readonly SoundPlayer player = new SoundPlayer();
+        readonly MenuItem trayPower = new MenuItem("Stop"), trayMute = new MenuItem("Mute");
+        readonly Icon onIcon = Theme.MakeIcon(true), offIcon = Theme.MakeIcon(false), muteIcon = Theme.MakeIcon(Theme.Red);
+        readonly SoundPlayer player = new SoundPlayer(), cue = new SoundPlayer();
+        bool cues = true;
         readonly EventWaitHandle showRequest;
         readonly List<float> learned = new List<float>();
         DateTime learnEnds = DateTime.MaxValue, saveAt = DateTime.MaxValue, recordEnds, noticeEnds, retryAt, waitForMicUntil;
@@ -1494,6 +1507,11 @@ namespace QuietMic
         AudioDevice listenTo;  // null = not listening; never saved, to avoid surprise echo
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attribute, ref int value, int size);
+        [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint modifiers, uint key);
+        [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+
+        // Ctrl+Alt with a function key: Ctrl+Alt with a letter types characters on many keyboards.
+        static readonly Keys[] HotKeys = { Keys.F8, Keys.F9, Keys.F10, Keys.F11 };
 
         public MainForm(bool hidden, EventWaitHandle show)
         {
@@ -1509,14 +1527,15 @@ namespace QuietMic
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(780, 716);
+            ClientSize = new Size(780, 736);
 
             // Header
             logo.SizeMode = PictureBoxSizeMode.StretchImage;
             Put(this, logo, 20, 18, 44, 44);
             var title = Text_(this, "QuietMic", 76, 14, 200, 30, Theme.Ink);
             title.Font = new Font("Segoe UI Semibold", 15f);
-            Setup(state, "Off", Theme.Dim); Put(this, state, 78, 43, 460, 22);
+            Setup(state, "Off", Theme.Dim); Put(this, state, 78, 43, 400, 22);
+            Button_(this, mute, "Mute", 490, 19, 100, 42);
             power.Font = new Font("Segoe UI Semibold", 11f);
             Button_(this, power, "Start", 600, 19, 160, 42); power.Fill = Theme.GreenButton;
 
@@ -1569,6 +1588,9 @@ namespace QuietMic
             // Footer
             Setup(status, "", Theme.Dim); Put(this, status, 22, 646, 520, 62);
             Toggle_(this, autoStart, "Start with Windows", 582, 648, 178);
+            Toggle_(this, shortcuts, "Keyboard shortcuts", 582, 676, 178);
+            Text_(this, "Ctrl+Alt+F8: mute     Ctrl+Alt+F9: voice on / off     Ctrl+Alt+F10 / F11: previous / next voice", 22, 710, 738, 20, Theme.Dim);
+            tips.SetToolTip(shortcuts, "They work in games and while QuietMic is hidden. A short sound, which others cannot hear, confirms each one.");
             tips.SetToolTip(autoStart, "Opens near the clock and turns on when you sign in.");
             ResumeLayout(false);
             PerformLayout();
@@ -1581,6 +1603,7 @@ namespace QuietMic
             gate.Checked = settings.Gate;
             extra.Checked = settings.Extra;
             autoStart.Checked = AutoStart.Enabled;
+            shortcuts.Checked = settings.Shortcuts;
             FillDevices();
             Apply();
             loading = false;
@@ -1589,6 +1612,9 @@ namespace QuietMic
             voice.SelectedIndexChanged += delegate { ChooseVoice(); };
             foreach (var s in new Slider[] { pitch, size }) s.ValueChanged += delegate { AdjustVoice(); };
             foreach (var t in new Toggle[] { gate, extra, bypass }) t.CheckedChanged += delegate { Apply(); };
+            shortcuts.CheckedChanged += delegate { settings.Shortcuts = shortcuts.Checked; SetHotKeys(); Remember(); };
+            mute.Click += delegate { ToggleMute(); };
+            trayMute.Click += delegate { ToggleMute(); };
             autoStart.CheckedChanged += delegate { ChangeAutoStart(); };
             mic.SelectedIndexChanged += delegate { DeviceChanged(); };
             // "none" only when chosen by hand; otherwise a newly installed cable is picked automatically.
@@ -1606,7 +1632,7 @@ namespace QuietMic
             trayPower.Click += delegate { TogglePower(); };
             var open = new MenuItem("Open QuietMic", delegate { ShowWindow(); });
             open.DefaultItem = true;
-            tray.ContextMenu = new ContextMenu(new MenuItem[] { open, trayPower, new MenuItem("-"), new MenuItem("Quit", delegate { Close(); }) });
+            tray.ContextMenu = new ContextMenu(new MenuItem[] { open, trayMute, trayPower, new MenuItem("-"), new MenuItem("Quit", delegate { Close(); }) });
             tray.DoubleClick += delegate { ShowWindow(); };
             Resize += delegate { if (WindowState == FormWindowState.Minimized) { tray.Visible = true; Hide(); } };
             FormClosing += delegate { Program.ExitWithin(3000); Remember(); tray.Visible = false; player.Stop(); if (engine != null) engine.Stop(); };
@@ -1637,6 +1663,89 @@ namespace QuietMic
             base.OnHandleCreated(e);
             int dark = 1;
             DwmSetWindowAttribute(Handle, 20, ref dark, 4); // dark title bar
+            SetHotKeys();
+        }
+
+        // On small screens the window gets a scroll bar instead of losing its lower part.
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            FitTo(Screen.FromControl(this).WorkingArea);
+        }
+
+        void FitTo(Rectangle area)
+        {
+            if (Height <= area.Height) return;
+            AutoScroll = true;
+            AutoScrollMinSize = new Size(0, ClientSize.Height);
+            SetBounds(area.X + Math.Max(0, (area.Width - Width) / 2), area.Y, Math.Min(area.Width, Width + SystemInformation.VerticalScrollBarWidth), area.Height);
+        }
+
+        // ---- keyboard shortcuts
+        void SetHotKeys()
+        {
+            if (!IsHandleCreated) return;
+            string taken = "";
+            for (int i = 0; i < HotKeys.Length; i++)
+            {
+                UnregisterHotKey(Handle, i + 1);
+                if (settings.Shortcuts && !RegisterHotKey(Handle, i + 1, 0x4003, (uint)HotKeys[i])) // Ctrl + Alt, no repeat
+                    taken += (taken == "" ? "" : ", ") + "Ctrl+Alt+" + HotKeys[i];
+            }
+            if (taken != "") Notice("Another program already uses " + taken + ", so it will not work here.", 10);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == 0x0312) HotKey((int)m.WParam); // WM_HOTKEY
+        }
+
+        void HotKey(int id)
+        {
+            if (id == 1)
+            {
+                if (!ToggleMute()) return;
+                if (engine.Mute) Cue(660, 440); else Cue(440, 660);
+                return;
+            }
+            int last = VoicePreset.All.Length - 2, now = voice.SelectedIndex; // skips Off and Custom
+            if (id == 2 && now > 0) voice.SelectedIndex = 0;
+            else if (id == 2)
+            {
+                int p = settings.LastPitch, s = settings.LastSize;
+                voice.SelectedIndex = Math.Max(1, VoicePreset.Find(settings.LastVoice));
+                pitch.Value = p; size.Value = s;
+            }
+            else if (id == 3) voice.SelectedIndex = now <= 1 ? last : now - 1;
+            else voice.SelectedIndex = now >= last ? 1 : now + 1;
+            Notice("Voice: " + Voice.Name, 3);
+            if (voice.SelectedIndex == 0) Cue(880, 880); else Cue(880);
+        }
+
+        bool ToggleMute()
+        {
+            if (engine == null || !wantOn) { Notice("QuietMic is off, so there is nothing to mute.", 4); return false; }
+            engine.Mute = !engine.Mute;
+            ShowState();
+            return true;
+        }
+
+        // Plays on the normal Windows sound output, never on the virtual cable that others hear.
+        void Cue(params int[] notes)
+        {
+            if (!cues) return;
+            string id = Wasapi.DefaultId(Wasapi.Render);
+            foreach (AudioDevice d in output.Items) if (d.Id == id && d.Name.IndexOf("VB-Audio", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            const int length = Engine.Rate * 9 / 100;
+            var sound = new float[notes.Length * length];
+            for (int i = 0; i < sound.Length; i++)
+            {
+                int k = i % length;
+                sound[i] = 0.12f * (float)(Math.Sin(2 * Math.PI * notes[i / length] * k / Engine.Rate) * Math.Sin(Math.PI * k / length));
+            }
+            cue.Stream = new MemoryStream(Wav.Encode(sound));
+            cue.Play();
         }
 
         void ShowWindow() { Show(); WindowState = FormWindowState.Normal; tray.Visible = false; Activate(); }
@@ -1757,6 +1866,7 @@ namespace QuietMic
             trebleText.Text = Db(treble.Value);
             pitchText.Text = (pitch.Value > 0 ? "+" : "") + pitch.Value;
             sizeText.Text = (size.Value > 0 ? "+" : "") + size.Value;
+            if (voice.SelectedIndex > 0) { settings.LastVoice = Voice.Name; settings.LastPitch = pitch.Value; settings.LastSize = size.Value; }
             if (!loading) saveAt = DateTime.Now.AddSeconds(1);
             if (engine == null) return;
             // 0-100 % maps to 0-40 dB of reduction; 100 % removes the limit.
@@ -1841,7 +1951,7 @@ namespace QuietMic
             wantOn = false;
             StopRecording();
             StopListening();
-            if (engine != null) engine.Stop();
+            if (engine != null) { engine.Stop(); engine.Mute = false; }
             ShowState();
             Say("Other apps get no sound from QuietMic while it is off.");
         }
@@ -1852,15 +1962,20 @@ namespace QuietMic
             power.Text = trayPower.Text = wantOn ? "Stop" : "Start";
             power.Fill = wantOn ? Theme.Red : Theme.GreenButton;
             string changed = voice.SelectedIndex > 0 && !bypass.Checked ? Voice.Name : null; // shown so nobody forgets it is on
-            state.Text = on ? (bypass.Checked ? "On, but bypassed" : "On - cleaning your microphone" + (changed != null ? ", voice: " + changed : "")) : wantOn ? "Waiting for the microphone" : "Off";
-            state.ForeColor = on && !bypass.Checked ? Theme.Green : wantOn ? Theme.Amber : Theme.Dim;
-            Icon icon = on ? onIcon : offIcon;
-            string tip = !on ? "QuietMic - off" : "QuietMic - on" + (changed != null ? ", voice: " + changed : "");
+            bool muted = on && engine.Mute;
+            mute.Enabled = trayMute.Enabled = wantOn;
+            mute.Text = trayMute.Text = muted ? "Unmute" : "Mute";
+            Color fill = muted ? Theme.Red : Theme.Raised;
+            if (mute.Fill != fill) mute.Fill = fill;
+            state.Text = muted ? "Muted - others cannot hear you" : on ? (bypass.Checked ? "On, but bypassed" : "On - cleaning your microphone" + (changed != null ? ", voice: " + changed : "")) : wantOn ? "Waiting for the microphone" : "Off";
+            state.ForeColor = on && !muted && !bypass.Checked ? Theme.Green : wantOn ? Theme.Amber : Theme.Dim;
+            Icon icon = muted ? muteIcon : on ? onIcon : offIcon;
+            string tip = !on ? "QuietMic - off" : muted ? "QuietMic - muted" : "QuietMic - on" + (changed != null ? ", voice: " + changed : "");
             if (tray.Text != tip) tray.Text = tip;
             if (tray.Icon == icon) return;
             tray.Icon = Icon = icon;
             var old = logo.Image;
-            logo.Image = Theme.Logo(88, on);
+            logo.Image = muted ? Theme.Logo(88, Theme.Red) : Theme.Logo(88, on);
             if (old != null) old.Dispose();
         }
 

@@ -9,6 +9,7 @@ Microphone -> DeepFilterNet (AI noise removal) -> voice gate -> voice changer ->
 - AI noise removal that runs on the processor, with adjustable strength
 - **Ignore distant voices**: mutes anything quieter than a chosen level, set by hand or from your own voice
 - **Voice changer**: 24 voices such as Deeper, Child, Whisper, Robot, Movie trailer and Old wizard, or your own pitch and voice size. Most voices add 25 ms of delay; Radio and Cave add none
+- **Mute button and keyboard shortcuts** that also work in games: Ctrl+Alt+F8 mutes, F9 turns the voice on or off, F10 and F11 switch voices
 - Bass, clarity and treble
 - **Listen live**, and an 8-second before / after test
 - Starts with Windows, hidden near the clock, and reconnects when the microphone comes back

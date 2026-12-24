@@ -1,0 +1,8 @@
+# Built by build.ps1
+QuietMic.exe
+
+# Downloaded separately, see README.md
+deep_filter.dll
+
+# Personal settings
+settings.ini
